@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.1
+
+- Faster, more reliable checks: a check now takes a few seconds and about 7
+  requests to ESPN, instead of up to 2 minutes and about 275 (players who
+  aren't on a roster are now looked up all at once).
+- If ESPN doesn't answer a request within 20 seconds, or answers with a
+  temporary server error, the app tries that request again a few seconds
+  later, up to 3 times, instead of failing the whole check. Before, one stalled
+  request delayed the email by `RETRY_MINUTES` (15 minutes).
+
 ## 1.1.0
 
 - New default `CHECK_TIMES=auto`: reads the league's waiver schedule from ESPN

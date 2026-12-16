@@ -165,7 +165,7 @@ and run the `docker run -d ...` command again.)
 | `SEND_TEST_EMAIL` | false | Send a test email each time the container starts |
 | `SEND_ON_FIRST_RUN` | false | Email the existing recent activity the first time it starts |
 | `SEASON` | latest | Year the season started. Blank follows the league's latest season |
-| `RETRIES` / `RETRY_MINUTES` | 3 / 15 | If a scheduled check fails, try again this many times, this far apart |
+| `RETRIES` / `RETRY_MINUTES` | 3 / 15 | If a scheduled check fails, try again this many times, this far apart. A single ESPN request that stalls is first retried within seconds, so these are for longer outages |
 | `ALERT_AFTER_FAILURES` | `RETRIES`+1, or 8 with `interval` | Failed checks in a row before the one-time alert email |
 | `PUID` / `PGID` | 99 / 100 | Owner of the data folder (Unraid's nobody:users) |
 

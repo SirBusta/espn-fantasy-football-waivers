@@ -31,6 +31,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 from espn_api.football import League
+from espn_api.football.player import Player
 from espn_api.requests.espn_requests import ESPNInvalidLeague, EspnFantasyRequests
 
 log = logging.getLogger("espn-fantasy-football-waivers")
@@ -38,17 +39,36 @@ APP_NAME = "ESPN Fantasy Football Waivers"
 APP_VERSION = os.environ.get("APP_VERSION", "dev")
 
 # espn_api calls requests.get() with no timeout, so a stalled ESPN connection
-# could hang forever and stop all future checks. Give every request a limit.
+# could hang forever and stop all future checks. Give every request a limit,
+# and retry a request that stalls or gets a temporary server error a few
+# seconds later, so one dropped request doesn't fail the whole check (and
+# delay the email by RETRY_MINUTES).
 _original_request = requests.Session.request
+REQUEST_TIMEOUT = (10, 20)  # seconds to connect, seconds to wait for an answer
+REQUEST_RETRY_WAITS = (2, 5)  # pauses before the 2nd and 3rd tries
+RETRY_STATUSES = {429, 500, 502, 503, 504}
 
 
-def _request_with_timeout(self, method, url, **kwargs):
+def _request_with_retries(self, method, url, **kwargs):
     if kwargs.get("timeout") is None:
-        kwargs["timeout"] = 60
-    return _original_request(self, method, url, **kwargs)
+        kwargs["timeout"] = REQUEST_TIMEOUT
+    for wait in (*REQUEST_RETRY_WAITS, None):
+        try:
+            response = _original_request(self, method, url, **kwargs)
+        except (requests.ConnectionError, requests.Timeout) as exc:
+            if wait is None:
+                raise
+            log.warning("ESPN request failed (%s); trying again in %d s.",
+                        type(exc).__name__, wait)
+        else:
+            if response.status_code not in RETRY_STATUSES or wait is None:
+                return response
+            log.warning("ESPN answered HTTP %d; trying again in %d s.",
+                        response.status_code, wait)
+        time.sleep(wait)
 
 
-requests.Session.request = _request_with_timeout
+requests.Session.request = _request_with_retries
 
 ALL_CATEGORIES = {"WAIVER", "FA", "TRADE", "DROP"}
 ACTION_LABELS = {
@@ -404,12 +424,40 @@ def _parse_status(request, season: int, cfg: Config) -> LeagueStatus:
     )
 
 
+def recent_activity(league, size: int):
+    """league.recent_activity(), with one request for all player details.
+
+    espn_api looks up each player who isn't on a roster (most dropped players)
+    with two requests of its own, about 275 requests for 100 transactions. Look
+    them all up at once afterwards instead.
+    """
+    league.player_info = lambda name=None, playerId=None: None  # leaves the player ID
+    activities = league.recent_activity(size=size)
+    ids = sorted({player for a in activities for _, _, player, *_ in a.actions
+                  if isinstance(player, int)})
+    if not ids:
+        return activities
+    players = {}
+    data = league.espn_request.get_player_card(ids, league.finalScoringPeriod)
+    for item in data.get("players", []):
+        try:
+            player = Player(item, league.year)
+        except Exception:  # unknown team or position code: show it as "Player #id"
+            continue
+        players[player.playerId] = player
+    for a in activities:
+        a.actions = [(team, action, players.get(player, player), *rest)
+                     if isinstance(player, int) else (team, action, player, *rest)
+                     for team, action, player, *rest in a.actions]
+    return activities
+
+
 def fetch_events(cfg: Config, size: int = 100) -> tuple[str, list[Event], LeagueStatus]:
     league = open_league(cfg)
     status = fetch_status(league, cfg)
     uses_faab = bool(getattr(league.settings, "faab", False))
     events: list[Event] = []
-    for activity in league.recent_activity(size=size):
+    for activity in recent_activity(league, size):
         raw = activity.actions
         moves = []
         for team, action, player, *rest in raw:

@@ -444,9 +444,68 @@ def test_retries(env, monkeypatch):
 
 def test_requests_get_a_timeout(monkeypatch):
     seen = {}
-    monkeypatch.setattr(notifier, "_original_request", lambda self, m, u, **kw: seen.update(kw))
+    monkeypatch.setattr(notifier, "_original_request",
+                        lambda self, m, u, **kw: seen.update(kw) or types.SimpleNamespace(status_code=200))
     notifier.requests.get("https://example.invalid")
-    assert seen["timeout"] == 60
+    assert seen["timeout"] == notifier.REQUEST_TIMEOUT
+
+
+def test_stalled_request_is_tried_again_in_seconds(monkeypatch):
+    answers = [notifier.requests.ReadTimeout("stalled"),
+               types.SimpleNamespace(status_code=503),
+               types.SimpleNamespace(status_code=200)]
+    sleeps = []
+
+    def fake(self, method, url, **kw):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(notifier, "_original_request", fake)
+    monkeypatch.setattr(notifier.time, "sleep", sleeps.append)
+    assert notifier.requests.get("https://example.invalid").status_code == 200
+    assert sleeps == [2, 5]
+
+
+def test_request_gives_up_after_three_tries(monkeypatch):
+    calls = []
+
+    def fake(self, method, url, **kw):
+        calls.append(url)
+        raise notifier.requests.ConnectionError("down")
+
+    monkeypatch.setattr(notifier, "_original_request", fake)
+    monkeypatch.setattr(notifier.time, "sleep", lambda s: None)
+    with pytest.raises(notifier.requests.ConnectionError):
+        notifier.requests.get("https://example.invalid")
+    assert len(calls) == 3
+
+
+def test_players_off_rosters_are_looked_up_in_one_request():
+    cards = []
+
+    class Request:
+        def get_player_card(self, ids, week):
+            cards.append(ids)
+            return {"players": [{"id": 20, "player": {
+                "id": 20, "fullName": "Cooper Kupp", "eligibleSlots": [4], "proTeamId": 14}}]}
+
+    class League:
+        year, finalScoringPeriod, espn_request = 2026, 17, Request()
+
+        def recent_activity(self, size):
+            # what espn_api builds when player_info finds nothing: the bare ID
+            return [Activity({"date": 1, "messages": [
+                {"messageTypeId": 180, "to": 1, "from": 4, "targetId": 10},
+                {"messageTypeId": 179, "to": 1, "targetId": 20},
+                {"messageTypeId": 178, "to": 2, "targetId": 21}]},
+                {}, TEAMS.get, self.player_info)]
+
+    (a,) = notifier.recent_activity(League(), 100)
+    assert cards == [[10, 20, 21]]
+    names = [notifier._player_fields(p)[:2] for _, _, p, *_ in a.actions]
+    assert names == [("Player #10", ""), ("Cooper Kupp", "WR"), ("Player #21", "")]
 
 
 def test_bad_settings_exit(env):
